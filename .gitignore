@@ -1,0 +1,19 @@
+# 二进制产物：固件、镜像、安装包一律不入库
+*.img
+*.bin
+*.zip
+*.apk
+*.tgz
+*.tar
+*.rar
+*.exe
+
+# 设备备份
+note11tp_unlock_backup/
+
+# 系统杂物
+.DS_Store
+
+# Python 编译缓存
+__pycache__/
+*.pyc
