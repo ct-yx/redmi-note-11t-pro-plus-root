@@ -30,6 +30,7 @@ fastboot reboot
 
 ## 注意
 
-- **不要**刷回 `lk_*_backup.img`：那是原厂 lk，刷回去会真的回锁，root 立刻失效。
+- 刷回 `lk_*_backup.img` **不会**重新上锁（解锁状态在 `seccfg`，`lock_state = 3`），
+  但会失去伪回锁显示，Android 侧变回 `orange`。**不要**执行 `fastboot flashing lock`，那才是真回锁。
 - 两个槽都要刷，否则切槽后失效。
 - `fastboot getvar unlocked` 是判断解锁是否还在的最直接依据。

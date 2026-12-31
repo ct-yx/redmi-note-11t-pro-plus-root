@@ -111,5 +111,24 @@ androidboot.verifiedbootstate  = "orange"
 ## 风险
 
 - **OTA 会覆盖 lk**：升级后伪回锁失效，甚至可能真回锁。升级前先备份，升级后用备份里的补丁 lk 重刷。
-- **不要刷回官方 lk**：会真的回锁，root 立刻失效，且解锁流程要重走一遍。
+- **刷回原厂 lk 不会重新上锁**（实测依据见下）。它只会让 Android 侧回到真实的 `orange` 状态，root 仍在。
+- **不要执行 `fastboot flashing lock`**：那会真回锁，而 boot 是改过的（KernelSU），AVB 校验失败将无法开机。
+
+### 为什么刷回原厂 lk 不会回锁（实测）
+
+解锁状态存在 `seccfg` 分区，结构为 `SecCfgV4`：
+
+```
+offset 0x00  start_magic = 0x4D4D4D4D "MMMM"
+offset 0x04  seccfg_ver  = 4
+offset 0x08  seccfg_size = 60
+offset 0x0C  lock_state  = 3   -> LockState::Unlock
+offset 0x10  dm_verity_state = 0
+offset 0x18  end_magic = 0x45454545 "EEEE"
+```
+
+本机导出实测 `lock_state = 3`（Unlock），说明解锁是**真写进分区**的，不是靠补丁 lk 假装。
+原厂 lk 读到同一个值，同样会按已解锁处理（`verifiedbootstate = orange`）。
+
+所以「伪回锁」只是补丁 lk 额外加的一层显示，原厂 lk 没这层而已。
 - 解锁会清空数据、使保修失效。
