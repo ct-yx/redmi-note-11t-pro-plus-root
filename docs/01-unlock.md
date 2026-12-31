@@ -2,26 +2,82 @@
 
 ## 原理
 
-官方 `lk`（Little Kernel，联发科的引导阶段）会在 fastboot 下发解锁命令时校验签名，并读取安全芯片里的锁状态。
+官方 `lk`（Little Kernel，联发科的引导阶段）会在 fastboot 收到解锁命令时校验签名，并读取安全芯片里的锁状态。
 改版 `lk` 做了两件事：
 
-1. 让 fastboot 的 `flashing unlock` 不再被拒，把锁状态位清掉；
-2. 在启动时把传给内核的 `androidboot.*` 字符串改成「已锁 / green」，让 Android 侧看起来是回锁状态（社区叫**伪回锁**）。
+1. 让 fastboot 的解锁命令不再被拒，锁状态位被清掉；
+2. 启动时把传给内核的 `androidboot.*` 字符串改成「已锁 / green」，让 Android 侧看起来是回锁状态（社区叫**伪回锁**）。
 
 它**不触碰** TEE 里的真实锁状态，所以 Key Attestation 仍会报告未锁（见 [04 检测](04-detection.md)）。
 
-## 流程（概括）
+## 改版 lk 到底改了什么（实测）
 
-```text
-1. 解锁前：fastboot 读 lk_a / lk_b 备份（出问题唯一的恢复材料）
-2. 刷入改版 lk 到 lk_a、lk_b（两个槽都刷，避免切槽后失效）
-3. 工具算码下发解锁 → 解锁工具在收尾阶段会：重刷 lk → set_active other →
-   erase frp / userdata / metadata → reboot
-4. 首次开机进系统，此时 Android 侧仍显示 orange / unlocked
-5. 再次刷入补丁 lk 并重启 → Android 侧变为 locked / green（伪回锁）
+把原厂 `lk_a` 与刷入的改版 `lk` 逐字节对比：
+
+| 项 | 值 |
+|---|---|
+| 原厂 `lk_a` 大小 | 8,388,608 B（8 MB 分区，2,845,216 B 之后全零填充） |
+| 改版 `lk` 大小 | 2,845,216 B |
+| 差异区间数 | **175,943** |
+| 差异总字节 | **1,428,973**（占有效区 ~50%） |
+
+也就是说这**不是一个小补丁**，而是一整套重新编译过的 lk 镜像；无法用 diff 形式表达，只能分发二进制本身。
+
+差异里能辨认出的内容：
+
+- `0x0C3EF4` 附近是一张 X.509 证书（`0x0C40F3` 起有 `30 82 02 81` DER 头），改版在证书链里做了替换；
+- `0x0B0486` 附近是版本字符串，原厂 `...06` / `3` / `55` → 改版 `...10` / `4` / `00`；
+- 其余为大量代码段改动。
+
+改版 lk 的 build 串：`77b7e94ca_202510141203`。
+
+## 为什么仓库里没有这个文件
+
+改版 lk 是**第三方**产物（随某个「一键解锁」包分发），我们没有它的源码，也无法从原厂镜像复现。
+把它上传到公开仓库等于再分发一份被修改过的联发科/小米引导程序，风险由仓库所有者承担（DMCA、仓库被封）。
+所以本仓库只给出**校验值**，让使用者自己确认拿到的文件对不对：
+
+| 文件 | SHA-256 |
+|---|---|
+| 原厂 `lk_a` | `a7cde2f259d6235e2014ceb0b585f31954cd99c36890a18bb49c904406ba2396` |
+| 原厂 `lk_b` | `751b12486f43ab08fb5da88f12ace61e5c00e3ce5db5e06fbbcb721b2701f307` |
+| 改版 `lk`（本机刷入的） | `cf8f2d28430a9a707089b0a02946aebea6be4fef5cafea5ab91122a12087a900` |
+| 原厂 `boot`（OS2.0.12） | `77c6ac236965f72e7ee4a3f265331edb7adee987e35d4cc7811fe6f8f3aa8dbf` |
+| KernelSU 补丁 `boot` | `9bf2d3e296cbeb685d3e68f1d4faa73ff4805511e08aa310880e7747f0ef721a` |
+
+## 完整流程
+
+```sh
+# 0) 进 Android，先备份（唯一恢复材料）
+sh scripts/unlock.sh backup
+
+# 1) 进 fastboot：关机 → 按住 音量下 + 电源
+
+# 2) 刷改版 lk 到两个槽
+LK_PATCHED=/path/to/lk_patched.img sh scripts/flash-lk.sh
+
+# 3) 解锁
+fastboot flashing unlock
+fastboot getvar unlocked     # -> yes
+fastboot getvar secure       # -> no
+
+# 4) 清分区（解锁后首启必需，抹掉全部数据）
+fastboot erase frp
+fastboot erase userdata
+fastboot erase metadata
+fastboot reboot
+
+# 5) 首次开机进系统。此时 Android 侧仍是 orange / unlocked
+
+# 6) 再刷一次改版 lk（伪回锁），重启
+LK_PATCHED=/path/to/lk_patched.img sh scripts/flash-lk.sh
+fastboot reboot
 ```
 
-> 第 3 步的收尾动作来自工具反编译出的逻辑，属于该工具自身行为，不是通用步骤。
+第 4 步的 `erase frp/userdata/metadata` 与第 6 步的「再刷一次」来自第三方工具收尾阶段的行为（反编译确认：`erase frp`、`erase userdata`、`erase metadata`、`set_active other`、`reboot`），属于该工具自身流程。
+
+> 本机当时第 3 步是由那个工具下发解锁的，`fastboot flashing unlock` 这条标准命令**未在实机验证**；
+> 若被拒绝，说明 lk 没刷对或没刷到当前槽。
 
 ## 验证
 
